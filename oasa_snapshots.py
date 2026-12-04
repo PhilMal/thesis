@@ -28,8 +28,10 @@ Docs: https://oasa-telematics-api.readthedocs.io/
 
 Έξοδος (φάκελος snapshots/ — gzip by default, βλ. --no-gzip):
     metadata.json                                    # όλες οι γραμμές/routes/στάσεις (cache, 1 φορά)
-    bus_location/bus_location_YYYY-MM-DD.jsonl.gz    # 1 γραμμή ανά όχημα ανά snapshot
-    stop_arrivals/stop_arrivals_YYYY-MM-DD.jsonl.gz  # 1 γραμμή ανά (στάση, άφιξη) ανά sweep
+    bus_location/bus_location_YYYY-MM-DD_<run>.jsonl.gz    # 1 γραμμή ανά όχημα ανά snapshot
+    stop_arrivals/stop_arrivals_YYYY-MM-DD_<run>.jsonl.gz  # 1 γραμμή ανά (στάση, άφιξη) ανά sweep
+      (<run> = ώρα εκκίνησης + PID: κάθε restart γράφει σε ΔΙΚΟ του αρχείο, ώστε ένα crash
+       στη μέση του append να χαλάει μόνο την ουρά εκείνου του αρχείου, όχι όλη τη μέρα)
     daily_schedule/YYYY-MM-DD/line_<code>.json.gz    # 1 φορά την ημέρα ανά γραμμή
 
 Για πολυήμερη συλλογή χωρίς επίβλεψη τρέξε το run_collector.bat (auto-restart + log).
@@ -45,6 +47,7 @@ import json
 import os
 import sys
 import traceback
+import zlib
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -67,6 +70,9 @@ PROJECT_DIR = Path(__file__).resolve().parent
 # Φάκελος εξόδου: --out-dir  >  env OASA_SNAP_DIR  >  ./snapshots δίπλα στο script
 SNAP_DIR = Path(os.environ.get("OASA_SNAP_DIR") or PROJECT_DIR / "snapshots").expanduser().resolve()
 META_PATH = SNAP_DIR / "metadata.json"
+
+# Μοναδικό ανά εκτέλεση — μπαίνει στο όνομα των jsonl αρχείων (βλ. docstring)
+RUN_ID = datetime.now(ATHENS).strftime("%H%M%S") + f"_{os.getpid()}"
 
 
 def set_snap_dir(path):
@@ -301,7 +307,7 @@ def snapshot_bus_locations(route_codes, workers, compress=True):
         return out
 
     records = [r for chunk in parallel_map(fetch, route_codes, workers) for r in chunk]
-    append_jsonl(SNAP_DIR / "bus_location" / f"bus_location_{day}.jsonl", records, compress)
+    append_jsonl(SNAP_DIR / "bus_location" / f"bus_location_{day}_{RUN_ID}.jsonl", records, compress)
     return len(records), len({r["route_code"] for r in records})
 
 
@@ -332,7 +338,7 @@ def snapshot_stop_arrivals(meta, route_codes, workers, compress=True):
         } for a in arrivals]
 
     records = [r for chunk in parallel_map(fetch, list(stops.items()), workers) for r in chunk]
-    append_jsonl(SNAP_DIR / "stop_arrivals" / f"stop_arrivals_{day}.jsonl", records, compress)
+    append_jsonl(SNAP_DIR / "stop_arrivals" / f"stop_arrivals_{day}_{RUN_ID}.jsonl", records, compress)
     return len(records), len(stops)
 
 
@@ -402,7 +408,7 @@ def _read_jsonl_lenient(path):
                     rows.append(json.loads(line))
                 except json.JSONDecodeError:
                     pass                      # μισογραμμένη γραμμή
-    except (EOFError, OSError):               # κομμένο/χαλασμένο gzip block
+    except (EOFError, OSError, zlib.error):   # κομμένο/χαλασμένο gzip block
         print(f"  [!] {path.name}: κομμένο αρχείο — σώθηκαν {len(rows)} εγγραφές")
     return rows
 
@@ -423,7 +429,7 @@ def load_bus_locations(day=None, only_routes=None):
     only_routes: λίστα route codes (ταιριάζει και σε route_code και σε route_code_hist).
     """
     import pandas as pd
-    pattern = f"bus_location_{day}.jsonl*" if day else "bus_location_*.jsonl*"
+    pattern = f"bus_location_{day}*.jsonl*" if day else "bus_location_*.jsonl*"
     files = sorted((SNAP_DIR / "bus_location").glob(pattern))  # .jsonl και .jsonl.gz
     if not files:
         raise FileNotFoundError(f"Δεν βρέθηκαν αρχεία {pattern} στο {SNAP_DIR / 'bus_location'}")
@@ -452,7 +458,7 @@ def load_bus_locations(day=None, only_routes=None):
 def load_stop_arrivals(day=None, only_routes=None):
     """DataFrame με τις προβλέψεις αφίξεων του ΟΑΣΑ (btime2) — baseline σύγκρισης για το δικό σου ETA."""
     import pandas as pd
-    pattern = f"stop_arrivals_{day}.jsonl*" if day else "stop_arrivals_*.jsonl*"
+    pattern = f"stop_arrivals_{day}*.jsonl*" if day else "stop_arrivals_*.jsonl*"
     files = sorted((SNAP_DIR / "stop_arrivals").glob(pattern))  # .jsonl και .jsonl.gz
     if not files:
         raise FileNotFoundError(f"Δεν βρέθηκαν αρχεία {pattern} στο {SNAP_DIR / 'stop_arrivals'}")
