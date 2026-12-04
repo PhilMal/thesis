@@ -1,0 +1,4 @@
+requests>=2.25
+tzdata ; sys_platform == "win32"
+# μόνο για τους loaders στο notebook (όχι για τη συλλογή):
+pandas>=1.5
